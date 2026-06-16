@@ -39,7 +39,7 @@ function getBadge(updatedNow) {
         color = '#ff9800'
         status = '🔄 UPDATE';
     }
-    return `<span style="background-color: ${color}; color: white; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: bold;">${status}</span>`;
+    return `<span style="white-space: nowrap; background-color: ${color}; color: white; padding: 2px 8px; border-radius: 12px; font-size: 11px; font-weight: bold;">${status}</span>`;
 }
 
 function getLinhaContainer(container) {
@@ -85,41 +85,47 @@ function getBody(data) {
     const style_h3 = "color: #2980b9; margin-bottom: 12px; font-size: 16px; border-bottom: 1px solid #eeeeee; padding-bottom: 6px;"
     const style_row = "display: flex; justify-content: space-between; padding: 8px 0; border-bottom: 1px solid #f0f0f0; font-size: 14px;"
 
+    const styleCardStatus = getStyleCardStatus(data);
+    const styleCardSD = getStyleCardSD(data);
+    const styleCardHD = getStyleCardHD(data);
+    const styleCardRam = getStyleCardRam(data);
+    const styleCardTemp = getStyleCardTemp(data);
+
     return `
-  <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e0e0e0; border-radius: 8px; overflow: hidden; color: #333333;">
+  <div style="font-family: Arial, sans-serif; max-width: 800px; margin: 0 auto; border: 1px solid #e0e0e0; border-radius: 8px; overflow: hidden; color: #333333;">
     <div style="background-color: #2c3e50; color: #ffffff; padding: 20px; text-align: center;">
       <h2 style="margin: 0; font-size: 20px;">Relatório de Saúde da Infraestrutura</h2>
     </div>
     <div style="padding: 24px;">
       
-      <div style="background-color: #f8f9fa; padding: 15px; border-radius: 6px; border-left: 4px solid #27ae60; margin-bottom: 24px;">
+      <div style="${styleCardStatus}">
         <p style="margin: 0 0 8px 0;"><strong>Status Geral:</strong> ${escapeHtml(data.status_global)}</p>
         <p style="margin:0 0 8px 0"><strong>Uptime:</strong> ${escapeHtml(data.sistema?.uptime)}</p>
         <p style="margin: 0;"><strong>Tempo de Execução:</strong> ${tempoFormatado}</p>
       </div>
       
-      <h3 style="${style_h3}"><span role="img" aria-label="Cartão SD">💾</span> SDCARD</h3>
-      <div aria-label="Informações do SDCARD" style="margin-bottom: 24px;">
+      <div aria-label="Informações do SDCARD" style="${styleCardSD}">
+        <h3 style="${style_h3}"><span role="img" aria-label="Cartão SD">💾</span> SDCARD</h3>
         <div style="${style_row}"><strong>Status:</strong> <span>${escapeHtml(data.sd_card?.status)}</span></div>
         <div style="${style_row}"><strong>Detalhe:</strong> <span>${escapeHtml(data.sd_card?.mensagem)}</span></div>
         <div style="${style_row}"><strong>Uso do HD:</strong> <span>${escapeHtml(data.sd_card?.uso_pct)}%</span></div>
       </div>
       
-      <h3 style="${style_h3}"><span role="img" aria-label="Disco Rígido">💽</span> HD EXTERNO</h3>
-      <div aria-label="Informações do HD Externo" style="margin-bottom: 24px;">
+      <div aria-label="Informações do HD Externo" style="${styleCardHD}">
+        <h3 style="${style_h3}"><span role="img" aria-label="Disco Rígido">💽</span> HD EXTERNO</h3>
         <div style="${style_row}"><strong>Status:</strong> <span>${escapeHtml(data.disco?.status)}</span></div>
         <div style="${style_row}"><strong>Detalhe:</strong> <span>${escapeHtml(data.disco?.mensagem)}</span></div>
         <div style="${style_row}"><strong>Uso do HD:</strong> <span>${escapeHtml(data.disco?.uso_pct)}%</span></div>
       </div>
       
-      <h3 style="${style_h3}"><span role="img" aria-label="Cérebro">🧠</span> MEMÓRIA</h3>
-      <div aria-label="Informações de Memória RAM" style="margin-bottom: 24px;">
+      <div aria-label="Informações de Memória RAM" style="${styleCardRam}">
+        <h3 style="${style_h3}"><span role="img" aria-label="Cérebro">🧠</span> MEMÓRIA</h3>
         <div style="${style_row}"><strong>Uso de RAM:</strong> <span>${escapeHtml(data.memoria?.uso_pct)}%</span></div>
         <div style="${style_row}"><strong>Consumo Absoluto:</strong> <span>${escapeHtml(data.memoria?.usada_mb)} MB</span></div>
       </div>
       
-      <h3 style="${style_h3}"><span role="img" aria-label="Engrenagem">⚙️</span> CPU</h3>
-      <div aria-label="Informações da CPU" style="margin-bottom: 24px;">
+      <div aria-label="Informações da CPU" style="${styleCardTemp}">
+        <h3 style="${style_h3}"><span role="img" aria-label="Engrenagem">⚙️</span> CPU</h3>
         <div style="${style_row}"><strong>Temperatura:</strong> <span>${escapeHtml(data.cpu?.temperatura_c)} °C</span></div>
         <div style="${style_row}"><strong>Carga (1m):</strong> <span>${escapeHtml(data.cpu?.load_1m)}</span></div>
       </div>
@@ -143,3 +149,70 @@ return [{
         subject: getSubject(data.status_global)
     }
 }];
+
+function getStyleCardStatus(data) {
+  let color = '';
+  switch (data.status_global) {
+    case 'WARNING':
+      color = "#ff9800";
+      break;
+    case 'CRITICAL':
+      color = "#e74c3c";
+      break;
+    default:
+      color = "#27ae60";
+  }
+  return `background-color: #f8f9fa; padding: 15px; border-radius: 6px; border-left: 4px solid ${color}; margin-bottom: 24px;`;
+}
+
+function getStyleCardSD(data) {
+  let color = '';
+  switch (data.sd_card?.status) {
+    case 'WARNING':
+      color = "#ff9800";
+      break;
+    case 'CRITICAL':
+      color = "#e74c3c";
+      break;
+    default:
+      color = "#27ae60";
+  }
+  return `background-color: #f8f9fa; padding: 15px; border-radius: 6px; border-left: 4px solid ${color}; margin-bottom: 24px;`;
+}
+
+function getStyleCardHD(data) {
+  let color = '';
+  switch (data.disco?.status) {
+    case 'WARNING':
+      color = "#ff9800";
+      break;
+    case 'CRITICAL':
+      color  = "#e74c3c";
+      break;
+    default:
+      color = "#27ae60";
+  }
+  return `background-color: #f8f9fa; padding: 15px; border-radius: 6px; border-left: 4px solid ${color}; margin-bottom: 24px;`;
+}
+
+function getStyleCardRam(data) {
+  let color = "#27ae60";
+  if (data.memoria?.uso_pct >= 85) {
+    color = "#ff9800";
+    if (data.memoria?.uso_pct >= 95) {
+      color = "#e74c3c";
+    }
+  }
+  return `background-color: #f8f9fa; padding: 15px; border-radius: 6px; border-left: 4px solid ${color}; margin-bottom: 24px;`;
+}
+
+function getStyleCardTemp(data) {
+  let color = "#27ae60";
+  if (data.cpu?.temperatura_c >= 70) {
+    color = "#ff9800";
+    if (data.cpu?.temperatura_c >= 80) {
+      color = "#e74c3c";
+    }
+  }
+  return `background-color: #f8f9fa; padding: 15px; border-radius: 6px; border-left: 4px solid ${color}; margin-bottom: 24px;`;
+}
