@@ -108,20 +108,20 @@ function getBody(data) {
         <h3 style="${style_h3}"><span role="img" aria-label="Cartão SD">💾</span> SDCARD</h3>
         <div style="${style_row}"><strong>Status:</strong> <span>${escapeHtml(data.sd_card?.status)}</span></div>
         <div style="${style_row}"><strong>Detalhe:</strong> <span>${escapeHtml(data.sd_card?.mensagem)}</span></div>
-        <div style="${style_row}"><strong>Uso do HD:</strong> <span>${escapeHtml(data.sd_card?.uso_pct)}%</span></div>
+        <div style="${style_row}"><strong>Uso do HD:</strong> <span>${escapeHtml(data.sd_card?.uso_pct)}% (${escapeHtml(data.sd_card?.uso_abs)})</span></div>
       </div>
       
       <div aria-label="Informações do HD Externo" style="${styleCardHD}">
         <h3 style="${style_h3}"><span role="img" aria-label="Disco Rígido">💽</span> HD EXTERNO</h3>
         <div style="${style_row}"><strong>Status:</strong> <span>${escapeHtml(data.disco?.status)}</span></div>
         <div style="${style_row}"><strong>Detalhe:</strong> <span>${escapeHtml(data.disco?.mensagem)}</span></div>
-        <div style="${style_row}"><strong>Uso do HD:</strong> <span>${escapeHtml(data.disco?.uso_pct)}%</span></div>
+        <div style="${style_row}"><strong>Uso do HD:</strong> <span>${escapeHtml(data.disco?.uso_pct)}% (${escapeHtml(data.disco?.uso_abs)})</span></div>
       </div>
       
       <div aria-label="Informações de Memória RAM" style="${styleCardRam}">
         <h3 style="${style_h3}"><span role="img" aria-label="Cérebro">🧠</span> MEMÓRIA</h3>
         <div style="${style_row}"><strong>Uso de RAM:</strong> <span>${escapeHtml(data.memoria?.uso_pct)}%</span></div>
-        <div style="${style_row}"><strong>Consumo Absoluto:</strong> <span>${escapeHtml(data.memoria?.usada_mb)} MB</span></div>
+        <div style="${style_row}"><strong>Consumo Absoluto:</strong> <span>${escapeHtml(data.memoria?.uso_abs)} GB</span></div>
       </div>
       
       <div aria-label="Informações da CPU" style="${styleCardTemp}">

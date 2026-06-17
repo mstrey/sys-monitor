@@ -124,12 +124,11 @@ coleta_sd() {
 
 coleta_memoria() {
     log_info "Iniciando coleta de dados de memoria..."
-    RAM_TOTAL=$(free -m | awk '/Mem:/ {print $2}')
-    RAM_USADA=$(free -m | awk '/Mem:/ {print $3}')
+    RAM_TOTAL=$(free -m | awk '/Mem:/ {printf "%.2f", $2/1024}')
+    RAM_USADA=$(free -m | awk '/Mem:/ {printf "%.2f", $3/1024}')
     RAM_PCT=$(awk "BEGIN {printf \"%.0f\", ($RAM_USADA/$RAM_TOTAL)*100}")
-
-    log_info "Memoria total: ${RAM_TOTAL}MB"
-    log_info "Memoria usada: ${RAM_USADA}MB (${RAM_PCT}%)"
+    log_info "Memoria total: ${RAM_TOTAL}GB"
+    log_info "Memoria usada: ${RAM_USADA}GB (${RAM_PCT}%)"
     if [ "$RAM_PCT" -gt 90 ]; then
         log_error "Uso de memoria elevado: ${RAM_PCT}%"
         return
@@ -295,7 +294,7 @@ gerar_payload_json() {
          sistema: { uptime: $sys_up },
          sd_card: { status: $sd_status, mensagem: $sd_msg, uso_pct: $sd_uso, uso_abs: $sd_uso_abs },
          disco: { status: $hd_status, mensagem: $hd_msg, uso_pct: $hd_uso, uso_abs: $hd_uso_abs },
-         memoria: { uso_pct: $r_pct, usada_mb: $r_uso },
+         memoria: { uso_pct: $r_pct, uso_abs: $r_uso },
          cpu: { load_1m: $c_load, temperatura_c: $c_temp },
          containers: $containers
        }' > /tmp/payload.json
