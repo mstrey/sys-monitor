@@ -45,13 +45,17 @@ function getBadge(updatedNow) {
 function getLinhaContainer(container) {
     const badge = getBadge(container.updated_now);
     const name = escapeHtml(container.name);
-    const image = escapeHtml(container.image);
+    const memory = escapeHtml(container.memory || 'N/A');
+    
+    const dateObj = new Date(container.image_created_sec * 1000);
+    const dataFormatada = isNaN(dateObj.getTime()) ? 'N/A' : dateObj.toLocaleString('pt-BR');
 
     return `
     <tr>
       <td style="padding: 8px 0; border-bottom: 1px solid #f0f0f0;"><strong>${name}</strong></td>
       <td style="padding: 8px 0; border-bottom: 1px solid #f0f0f0; text-align: center;">${badge}</td>
-      <td style="padding: 8px 0; border-bottom: 1px solid #f0f0f0; font-family: monospace; font-size: 12px;">${image}</td>
+      <td style="padding: 8px 0; border-bottom: 1px solid #f0f0f0; text-align: center; font-size: 13px;">${memory}</td>
+      <td style="padding: 8px 0; border-bottom: 1px solid #f0f0f0; font-size: 12px;">${dataFormatada}</td>
     </tr>
   `;
 }
@@ -61,7 +65,9 @@ function getListaContainers(containers = []) {
         return '<p style="text-align: center; color: #999; font-style: italic; margin-top: 16px;">Nenhum container Docker em execução</p>';
     }
 
-    const linhasHtml = containers.map(container => getLinhaContainer(container)).join('');
+    const sortedContainers = [...containers].sort((a, b) => (b.image_created_sec || 0) - (a.image_created_sec || 0));
+
+    const linhasHtml = sortedContainers.map(container => getLinhaContainer(container)).join('');
 
     return `
     <table aria-label="Lista de containers em execução" style="width: 100%; border-collapse: collapse; font-size: 14px;">
@@ -69,7 +75,8 @@ function getListaContainers(containers = []) {
         <tr style="background-color: #f8f9fa;">
           <th scope="col" style="padding: 10px; text-align: left; border-bottom: 2px solid #dee2e6;">Container</th>
           <th scope="col" style="padding: 10px; text-align: center; border-bottom: 2px solid #dee2e6;">Status</th>
-          <th scope="col" style="padding: 10px; text-align: left; border-bottom: 2px solid #dee2e6;">Imagem</th>
+          <th scope="col" style="padding: 10px; text-align: center; border-bottom: 2px solid #dee2e6;">Memória</th>
+          <th scope="col" style="padding: 10px; text-align: left; border-bottom: 2px solid #dee2e6;">Atualização</th>
         </tr>
       </thead>
       <tbody>

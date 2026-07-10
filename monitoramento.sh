@@ -188,6 +188,10 @@ coleta_containers() {
         return
     fi
 
+    local stats_file="/tmp/docker_stats.txt"
+    docker stats --no-stream --format '{{.Name}}|{{.MemUsage}}' > "$stats_file" 2>/dev/null
+    log_info "Registros de memoria coletados: $(wc -l < "$stats_file" 2>/dev/null || echo 0)"
+
     local containers_json=""
     local container_count=0
 
@@ -209,7 +213,7 @@ coleta_containers() {
         fi
         log_info "  Imagem atual: $current_image"
         local update_available="false"
-        local updated_now="false" # Nova variável indicadora
+        local updated_now="false"
         
         local image_name=$(echo "$current_image" | cut -d':' -f1)
         log_info "  Verificando atualizacoes para $image_name..."
@@ -217,32 +221,37 @@ coleta_containers() {
         local container_image_id=$(docker inspect "$container_name" --format='{{.Image}}' 2>/dev/null)
         local host_image_id=$(docker inspect "$current_image" --format='{{.Id}}' 2>/dev/null)
 
-        # Captura o momento exato da CRIAÇÃO do container (em segundos)
         local created_at=$(docker inspect "$container_name" --format='{{.Created}}' 2>/dev/null)
         local created_sec=$(date +%s -d "$created_at" 2>/dev/null || echo 0)
         local now_sec=$(date +%s)
         local age_sec=$((now_sec - created_sec))
 
+        local image_created_at=$(docker inspect "$current_image" --format='{{.Created}}' 2>/dev/null)
+        local image_created_sec=$(date +%s -d "$image_created_at" 2>/dev/null || echo 0)
+
+        local mem_usage=$(grep -a "${container_name}|" "$stats_file" 2>/dev/null | cut -d'|' -f2 | awk '{print $1}')
+        [ -z "$mem_usage" ] && mem_usage="N/A"
+
         log_info "Container Image: ${container_image_id:0:18}... - Host Image: ${host_image_id:0:18}..."
 
         if [ -n "$host_image_id" ] && [ "$container_image_id" != "$host_image_id" ]; then
-            # Existe versão nova baixada, mas o container ainda roda a antiga (algo impediu a recriação)
             update_available="true"
             log_info "  ! Nova versao pendente para $container_name (Requer recriacao manual)"
         elif [ $age_sec -lt 600 ]; then 
-            # O container foi recriado nos últimos 10 minutos (exatamente a janela deste script)
             updated_now="true"
             log_success "  ✓ NOVA VERSÃO APLICADA! Container recém-atualizado: $container_name"
         else
             log_success "  Container em conformidade: $container_name"
         fi
 
-containers_json="${containers_json}{\"name\":\"$container_name\",\"image\":\"$current_image\",\"update_available\":$update_available,\"updated_now\":$updated_now},"
+        containers_json="${containers_json}{\"name\":\"$container_name\",\"image_created_sec\":$image_created_sec,\"update_available\":$update_available,\"updated_now\":$updated_now,\"memory\":\"$mem_usage\"},"
     done <<< "$(docker ps --format '{{.Names}}')"
 
     if [ -n "$containers_json" ]; then
         CONTAINERS_LIST="[${containers_json%,}]"
     fi
+
+    rm -f "$stats_file"
 
     log_info "Total de containers analisados: $container_count"
     log_success "Coleta de containers finalizada"
