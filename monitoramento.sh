@@ -32,6 +32,19 @@ log_section() {
     } | tee -a "$LOG_FILE"
 }
 
+limpar_logs_antigos() {
+    log_info "Verificando logs antigos para remocao..."
+    
+    local total_logs=$(ls -1 "$SCRIPT_DIR"/*.log 2>/dev/null | wc -l)
+    
+    if [ "$total_logs" -gt 10 ]; then
+        ls -1t "$SCRIPT_DIR"/*.log 2>/dev/null | tail -n +11 | xargs rm -f
+        log_success "Logs antigos removidos. Mantidos apenas os 10 mais recentes."
+    else
+        log_info "A quantidade de logs ($total_logs) esta dentro do limite."
+    fi
+}
+
 if [ ! -f .env ]; then
     log_error "Arquivo .env nao encontrado no diretorio $SCRIPT_DIR"
     exit 1
@@ -447,6 +460,7 @@ main() {
     log_section "MONITORAMENTO CONCLUIDO"
 
     clean_disk
+    limpar_logs_antigos
 }
 
 main
