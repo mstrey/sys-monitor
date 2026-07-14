@@ -374,7 +374,7 @@ clean_disk() {
     log_success "Apt limpo!"
 
     log_info "Limpando docker..."
-    docker system prune -f >/dev/null 2>&1
+    docker system prune -a -f >/dev/null 2>&1
     log_success "Docker limpo!"
 }
 
