@@ -242,9 +242,6 @@ coleta_containers() {
         local image_created_at=$(docker inspect "$current_image" --format='{{.Created}}' 2>/dev/null)
         local image_created_sec=$(date +%s -d "$image_created_at" 2>/dev/null || echo 0)
 
-        local mem_usage=$(grep -a "${container_name}|" "$stats_file" 2>/dev/null | cut -d'|' -f2 | awk '{print $1}')
-        [ -z "$mem_usage" ] && mem_usage="N/A"
-
         log_info "Container Image: ${container_image_id:0:18}... - Host Image: ${host_image_id:0:18}..."
 
         if [ -n "$host_image_id" ] && [ "$container_image_id" != "$host_image_id" ]; then
@@ -257,7 +254,7 @@ coleta_containers() {
             log_success "  Container em conformidade: $container_name"
         fi
 
-        containers_json="${containers_json}{\"name\":\"$container_name\",\"image_created_sec\":$image_created_sec,\"update_available\":$update_available,\"updated_now\":$updated_now,\"memory\":\"$mem_usage\"},"
+        containers_json="${containers_json}{\"name\":\"$container_name\",\"image_created_sec\":$image_created_sec,\"update_available\":$update_available,\"updated_now\":$updated_now},"
     done <<< "$(docker ps --format '{{.Names}}')"
 
     if [ -n "$containers_json" ]; then
