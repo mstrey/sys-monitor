@@ -225,6 +225,32 @@ coleta_containers() {
             continue
         fi
         log_info "  Imagem atual: $current_image"
+
+        local versao_limpa=""
+        
+        # 1. Tenta extrair a tag explícita após os dois pontos (ex: image:2.32.7 -> 2.32.7)
+        if [[ "$current_image" == *":"* ]]; then
+            versao_limpa="${current_image##*:}"
+        fi
+        
+        # 2. Se a tag for implícita ou 'latest', escava os metadados internos do container
+        if [ -z "$versao_limpa" ] || [ "$versao_limpa" == "latest" ]; then
+            # Tenta ler a Label oficial da OCI (Padrão moderno usado por n8n, Traefik, etc)
+            versao_limpa=$(docker inspect "$container_name" --format='{{ index .Config.Labels "org.opencontainers.image.version" }}' 2>/dev/null)
+            
+            # 3. Se a label não existir, procura por Variáveis de Ambiente declarando a versão
+            if [ -z "$versao_limpa" ]; then
+                versao_limpa=$(docker inspect "$container_name" --format='{{ range .Config.Env }}{{println .}}{{end}}' 2>/dev/null | grep -iE '(_VERSION=|^VERSION=)' | head -n 1 | cut -d'=' -f2)
+            fi
+            
+            # Fallback de segurança
+            if [ -z "$versao_limpa" ]; then
+                versao_limpa="latest"
+            fi
+        fi
+        
+        log_info "  Versão identificada: $versao_limpa"
+        
         local update_available="false"
         local updated_now="false"
         
@@ -254,7 +280,7 @@ coleta_containers() {
             log_success "  Container em conformidade: $container_name"
         fi
 
-        containers_json="${containers_json}{\"name\":\"$container_name\",\"image\":\"$current_image\",\"image_created_sec\":$image_created_sec,\"update_available\":$update_available,\"updated_now\":$updated_now},"
+        containers_json="${containers_json}{\"name\":\"$container_name\",\"image\":\"$versao_limpa\",\"image_created_sec\":$image_created_sec,\"update_available\":$update_available,\"updated_now\":$updated_now},"
     done <<< "$(docker ps --format '{{.Names}}')"
 
     if [ -n "$containers_json" ]; then
