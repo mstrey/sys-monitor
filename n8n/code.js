@@ -49,13 +49,15 @@ function getContainerNameHtml(name, updatedNow) {
 
 function getLinhaContainer(container) {
     const nameHtml = getContainerNameHtml(container.name, container.updated_now);
-    
+    const imagemHtml = escapeHtml(container.image || 'N/A');
+
     const dateObj = new Date(container.image_created_sec * 1000);
     const dataFormatada = isNaN(dateObj.getTime()) ? 'N/A' : dateObj.toLocaleString('pt-BR');
 
     return `
     <tr>
       <td style="padding: 10px 0; border-bottom: 1px solid #f0f0f0;">${nameHtml}</td>
+      <td style="padding: 10px 0; border-bottom: 1px solid #f0f0f0; font-size: 12px; color: #555555; word-break: break-all;">${imagemHtml}</td>
       <td style="padding: 10px 0; border-bottom: 1px solid #f0f0f0; font-size: 12px;">${dataFormatada}</td>
     </tr>
   `;
@@ -74,6 +76,7 @@ function getListaContainers(containers = []) {
       <thead>
         <tr style="background-color: #f8f9fa;">
           <th scope="col" style="padding: 10px; text-align: left; border-bottom: 2px solid #dee2e6;">Container</th>
+          <th scope="col" style="padding: 10px; text-align: left; border-bottom: 2px solid #dee2e6;">Versão</th>
           <th scope="col" style="padding: 10px; text-align: left; border-bottom: 2px solid #dee2e6;">Atualização</th>
         </tr>
       </thead>

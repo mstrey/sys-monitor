@@ -254,7 +254,7 @@ coleta_containers() {
             log_success "  Container em conformidade: $container_name"
         fi
 
-        containers_json="${containers_json}{\"name\":\"$container_name\",\"image_created_sec\":$image_created_sec,\"update_available\":$update_available,\"updated_now\":$updated_now},"
+        containers_json="${containers_json}{\"name\":\"$container_name\",\"image\":\"$current_image\",\"image_created_sec\":$image_created_sec,\"update_available\":$update_available,\"updated_now\":$updated_now},"
     done <<< "$(docker ps --format '{{.Names}}')"
 
     if [ -n "$containers_json" ]; then
