@@ -184,6 +184,78 @@ coleta_uptime() {
     log_success "Coleta de uptime finalizada"
 }
 
+processa_container() {
+    local container_name="$1"
+    [ -z "$container_name" ] && return
+    
+    if echo "$container_name" | grep -E "^($IGNORED_CONTAINERS)$" > /dev/null; then
+        skipped_count=$((skipped_count + 1))
+        log_info "Ignorando container (na lista de exclusao): $container_name"
+        return
+    fi
+
+    container_count=$((container_count + 1))
+    log_info "Analisando container: $container_name"
+
+    local current_image=$(docker inspect "$container_name" --format='{{.Config.Image}}' 2>/dev/null)
+    if [ -z "$current_image" ]; then
+        log_error "  Falha ao obter imagem do container $container_name"
+        return
+    fi
+    log_info "  Imagem atual: $current_image"
+
+    local versao_limpa=""
+    
+    if [[ "$current_image" == *":"* ]]; then
+        versao_limpa="${current_image##*:}"
+    fi
+    
+    if [ -z "$versao_limpa" ] || [ "$versao_limpa" == "latest" ]; then
+        versao_limpa=$(docker inspect "$container_name" --format='{{ index .Config.Labels "org.opencontainers.image.version" }}' 2>/dev/null)
+        
+        if [ -z "$versao_limpa" ]; then
+            versao_limpa=$(docker inspect "$container_name" --format='{{ range .Config.Env }}{{println .}}{{end}}' 2>/dev/null | grep -iE '(_VERSION=|^VERSION=)' | head -n 1 | cut -d'=' -f2)
+        fi
+        
+        if [ -z "$versao_limpa" ]; then
+            versao_limpa="latest"
+        fi
+    fi
+    
+    log_info "  Versão identificada: $versao_limpa"
+    
+    local update_available="false"
+    local updated_now="false"
+    
+    local image_name=$(echo "$current_image" | cut -d':' -f1)
+    log_info "  Verificando atualizacoes para $image_name..."
+
+    local container_image_id=$(docker inspect "$container_name" --format='{{.Image}}' 2>/dev/null)
+    local host_image_id=$(docker inspect "$current_image" --format='{{.Id}}' 2>/dev/null)
+
+    local created_at=$(docker inspect "$container_name" --format='{{.Created}}' 2>/dev/null)
+    local created_sec=$(date +%s -d "$created_at" 2>/dev/null || echo 0)
+    local now_sec=$(date +%s)
+    local age_sec=$((now_sec - created_sec))
+
+    local image_created_at=$(docker inspect "$current_image" --format='{{.Created}}' 2>/dev/null)
+    local image_created_sec=$(date +%s -d "$image_created_at" 2>/dev/null || echo 0)
+
+    log_info "Container Image: ${container_image_id:0:18}... - Host Image: ${host_image_id:0:18}..."
+
+    if [ -n "$host_image_id" ] && [ "$container_image_id" != "$host_image_id" ]; then
+        update_available="true"
+        log_info "  ! Nova versao pendente para $container_name (Requer recriacao manual)"
+    elif [ $age_sec -lt 600 ]; then 
+        updated_now="true"
+        log_success "  ✓ NOVA VERSÃO APLICADA! Container recém-atualizado: $container_name"
+    else
+        log_success "  Container em conformidade: $container_name"
+    fi
+
+    containers_json="${containers_json}{\"name\":\"$container_name\",\"image\":\"$versao_limpa\",\"image_created_sec\":$image_created_sec,\"update_available\":$update_available,\"updated_now\":$updated_now},"
+}
+
 coleta_containers() {                                           
     log_info "Iniciando coleta de containers Docker..."
 
@@ -207,80 +279,10 @@ coleta_containers() {
 
     local containers_json=""
     local container_count=0
+    local skipped_count=0
 
     while IFS= read -r container_name; do
-        [ -z "$container_name" ] && continue
-        if echo "$container_name" | grep -E "^($IGNORED_CONTAINERS)$" > /dev/null; then
-            skipped_count=$((skipped_count + 1))
-            log_info "Ignorando container (na lista de exclusao): $container_name"
-            continue
-        fi
-
-        container_count=$((container_count + 1))
-        log_info "Analisando container: $container_name"
-
-        local current_image=$(docker inspect "$container_name" --format='{{.Config.Image}}' 2>/dev/null)
-        if [ -z "$current_image" ]; then
-            log_error "  Falha ao obter imagem do container $container_name"
-            continue
-        fi
-        log_info "  Imagem atual: $current_image"
-
-        local versao_limpa=""
-        
-        # 1. Tenta extrair a tag explícita após os dois pontos (ex: image:2.32.7 -> 2.32.7)
-        if [[ "$current_image" == *":"* ]]; then
-            versao_limpa="${current_image##*:}"
-        fi
-        
-        # 2. Se a tag for implícita ou 'latest', escava os metadados internos do container
-        if [ -z "$versao_limpa" ] || [ "$versao_limpa" == "latest" ]; then
-            # Tenta ler a Label oficial da OCI (Padrão moderno usado por n8n, Traefik, etc)
-            versao_limpa=$(docker inspect "$container_name" --format='{{ index .Config.Labels "org.opencontainers.image.version" }}' 2>/dev/null)
-            
-            # 3. Se a label não existir, procura por Variáveis de Ambiente declarando a versão
-            if [ -z "$versao_limpa" ]; then
-                versao_limpa=$(docker inspect "$container_name" --format='{{ range .Config.Env }}{{println .}}{{end}}' 2>/dev/null | grep -iE '(_VERSION=|^VERSION=)' | head -n 1 | cut -d'=' -f2)
-            fi
-            
-            # Fallback de segurança
-            if [ -z "$versao_limpa" ]; then
-                versao_limpa="latest"
-            fi
-        fi
-        
-        log_info "  Versão identificada: $versao_limpa"
-        
-        local update_available="false"
-        local updated_now="false"
-        
-        local image_name=$(echo "$current_image" | cut -d':' -f1)
-        log_info "  Verificando atualizacoes para $image_name..."
-
-        local container_image_id=$(docker inspect "$container_name" --format='{{.Image}}' 2>/dev/null)
-        local host_image_id=$(docker inspect "$current_image" --format='{{.Id}}' 2>/dev/null)
-
-        local created_at=$(docker inspect "$container_name" --format='{{.Created}}' 2>/dev/null)
-        local created_sec=$(date +%s -d "$created_at" 2>/dev/null || echo 0)
-        local now_sec=$(date +%s)
-        local age_sec=$((now_sec - created_sec))
-
-        local image_created_at=$(docker inspect "$current_image" --format='{{.Created}}' 2>/dev/null)
-        local image_created_sec=$(date +%s -d "$image_created_at" 2>/dev/null || echo 0)
-
-        log_info "Container Image: ${container_image_id:0:18}... - Host Image: ${host_image_id:0:18}..."
-
-        if [ -n "$host_image_id" ] && [ "$container_image_id" != "$host_image_id" ]; then
-            update_available="true"
-            log_info "  ! Nova versao pendente para $container_name (Requer recriacao manual)"
-        elif [ $age_sec -lt 600 ]; then 
-            updated_now="true"
-            log_success "  ✓ NOVA VERSÃO APLICADA! Container recém-atualizado: $container_name"
-        else
-            log_success "  Container em conformidade: $container_name"
-        fi
-
-        containers_json="${containers_json}{\"name\":\"$container_name\",\"image\":\"$versao_limpa\",\"image_created_sec\":$image_created_sec,\"update_available\":$update_available,\"updated_now\":$updated_now},"
+        processa_container "$container_name"
     done <<< "$(docker ps --format '{{.Names}}')"
 
     if [ -n "$containers_json" ]; then
