@@ -226,6 +226,7 @@ processa_container() {
     
     local update_available="false"
     local updated_now="false"
+    local image_changed="false"
     
     local image_name=$(echo "$current_image" | cut -d':' -f1)
     log_info "  Verificando atualizacoes para $image_name..."
@@ -245,15 +246,17 @@ processa_container() {
 
     if [ -n "$host_image_id" ] && [ "$container_image_id" != "$host_image_id" ]; then
         update_available="true"
+        image_changed="true"
         log_info "  ! Nova versao pendente para $container_name (Requer recriacao manual)"
     elif [ $age_sec -lt 600 ]; then 
         updated_now="true"
+        image_changed="true"
         log_success "  ✓ NOVA VERSÃO APLICADA! Container recém-atualizado: $container_name"
     else
         log_success "  Container em conformidade: $container_name"
     fi
 
-    containers_json="${containers_json}{\"name\":\"$container_name\",\"image\":\"$versao_limpa\",\"image_created_sec\":$image_created_sec,\"update_available\":$update_available,\"updated_now\":$updated_now},"
+    containers_json="${containers_json}{\"name\":\"$container_name\",\"image\":\"$versao_limpa\",\"image_created_sec\":$image_created_sec,\"update_available\":$update_available,\"updated_now\":$updated_now,\"image_changed\":$image_changed},"
 }
 
 coleta_containers() {                                           
@@ -289,9 +292,28 @@ coleta_containers() {
         CONTAINERS_LIST="[${containers_json%,}]"
     fi
 
+    # Mantem apenas imagens com alteracao na ultima semana:
+    # imagem construida nos ultimos 7 dias ou imagem nova disponivel/atualizada no host
+    local semana_sec=$((7 * 24 * 60 * 60))
+    local limite_sec=$(( $(date +%s) - semana_sec ))
+
+    local containers_filtrados
+    containers_filtrados=$(echo "$CONTAINERS_LIST" | jq -c \
+        --argjson limite "$limite_sec" \
+        '[.[] | select((.image_created_sec // 0) >= $limite or (.image_changed // false))]' 2>/dev/null)
+
+    if [ -n "$containers_filtrados" ]; then
+        CONTAINERS_LIST="$containers_filtrados"
+    else
+        log_error "Falha ao filtrar containers por data de alteracao das imagens"
+        CONTAINERS_LIST="[]"
+    fi
+
     rm -f "$stats_file"
 
+    local alterados_count=$(echo "$CONTAINERS_LIST" | jq '. | length' 2>/dev/null || echo 0)
     log_info "Total de containers analisados: $container_count"
+    log_info "Imagens com alteracao na ultima semana: $alterados_count (de $container_count)"
     log_success "Coleta de containers finalizada"
 }
 
@@ -382,7 +404,7 @@ exibir_resumo() {
     echo "Uptime: $UPTIME_FMT"
 
     local container_count=$(echo "$CONTAINERS_LIST" | jq '. | length' 2>/dev/null || echo "0")
-    echo "Containers em execucao: $container_count"
+    echo "Imagens com alteracao na ultima semana: $container_count"
 
     echo ""
     echo "Timestamp final: $(date '+%Y-%m-%d %H:%M:%S')"
@@ -440,7 +462,7 @@ pull_all_images() {
         fi
 
         log_info "Atualizando containers em: $dir_name"
-        if (cd "$dir" && docker compose pull -q && docker compose up -d --remove-orphans); then
+        if (cd "$dir" && docker compose pull -q && docker compose up -d); then
             if [[ "$dir_name" == "n8n" ]]; then
                 log_info "Aguardando n8n ficar saudável..."
                 local attempts=0

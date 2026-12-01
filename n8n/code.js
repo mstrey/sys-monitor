@@ -135,6 +135,9 @@ function getBody(data) {
     </div>
     <div style="padding: 24px;">
       
+      <h3 style="${style_h3}"><span role="img" aria-label="Baleia Docker">🐳</span> CONTAINERS EM EXECUÇÃO</h3>
+      ${containersHtml}
+      
       <div style="${getStyleCardStatus(data)}">
         <p style="margin: 0 0 8px 0;"><strong>Status Geral:</strong> ${escapeHtml(data.status_global)}</p>
         <p style="margin:0 0 8px 0"><strong>Uptime:</strong> ${escapeHtml(data.sistema?.uptime)}</p>
@@ -166,9 +169,6 @@ function getBody(data) {
         <div style="${style_row}"><strong>Temperatura:</strong> <span>${escapeHtml(data.cpu?.temperatura_c)} °C</span></div>
         <div style="${style_row}"><strong>Carga (1m):</strong> <span>${escapeHtml(data.cpu?.load_1m)}</span></div>
       </div>
-      
-      <h3 style="${style_h3}"><span role="img" aria-label="Baleia Docker">🐳</span> CONTAINERS EM EXECUÇÃO</h3>
-      ${containersHtml}
       
     </div>
     <div style="background-color: #f4f4f4; padding: 12px; text-align: center; font-size: 11px; color: #888888;">
