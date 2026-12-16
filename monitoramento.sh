@@ -421,7 +421,9 @@ clean_disk() {
     log_success "Apt limpo!"
 
     log_info "Limpando docker..."
-    docker system prune -a -f >/dev/null 2>&1
+    # Só imagens órfãs (as substituídas pelo pull). O "system prune -a" apagava as imagens em uso
+    # que não tinham container rodando, e o pull do dia seguinte baixava tudo de novo no cartão SD.
+    docker image prune -f >/dev/null 2>&1
     log_success "Docker limpo!"
 }
 
