@@ -33,22 +33,26 @@ function getSubject(statusGlobal) {
     return `${icon} Relatório do Servidor: ${statusGlobal}`;
 }
 
-function getContainerNameHtml(name, updatedNow) {
+function getContainerNameHtml(name, updatedNow, updateAvailable) {
     let color = '#4caf50';
     let icon = '✓';
     let ariaLabel = 'Status OK';
 
-    if (updatedNow) {
+    if (updateAvailable) {
         color = '#ff9800';
-        icon = '🔄';
+        icon = '⬆';
         ariaLabel = 'Atualização pendente';
+    } else if (updatedNow) {
+        color = '#2196f3';
+        icon = '🔄';
+        ariaLabel = 'Atualizado agora';
     }
-    
+
     return `<span aria-label="${ariaLabel} para o container ${escapeHtml(name)}" title="${ariaLabel}" style="white-space: nowrap; background-color: ${color}; color: white; padding: 3px 10px; border-radius: 12px; font-size: 12px; font-weight: bold; display: inline-block;">${icon} ${escapeHtml(name)}</span>`;
 }
 
 function getLinhaContainer(container) {
-    const nameHtml = getContainerNameHtml(container.name, container.updated_now);
+    const nameHtml = getContainerNameHtml(container.name, container.updated_now, container.update_available);
     const imagemHtml = escapeHtml(container.image || 'N/A');
 
     const dateObj = new Date(container.image_created_sec * 1000);

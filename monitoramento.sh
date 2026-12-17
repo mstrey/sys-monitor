@@ -244,11 +244,40 @@ processa_container() {
 
     log_info "Container Image: ${container_image_id:0:18}... - Host Image: ${host_image_id:0:18}..."
 
-    if [ -n "$host_image_id" ] && [ "$container_image_id" != "$host_image_id" ]; then
+    # Nova versao no registry (ou na base, para imagens construidas no host)
+    local registry_pendente="false"
+    verifica_imagem "$current_image"
+    case "$STATUS_IMAGEM" in
+        nova)
+            registry_pendente="true"
+            ;;
+        erro)
+            log_error "  Falha ao consultar o registry de $current_image"
+            ;;
+        local)
+            local dir_compose servico_compose
+            dir_compose=$(docker inspect "$container_name" --format '{{ index .Config.Labels "com.docker.compose.project.working_dir" }}' 2>/dev/null)
+            servico_compose=$(docker inspect "$container_name" --format '{{ index .Config.Labels "com.docker.compose.service" }}' 2>/dev/null)
+            if [ -n "$dir_compose" ] && [ -n "$servico_compose" ]; then
+                local linha_build
+                linha_build=$(servicos_build "$dir_compose" | awk -F'\t' -v s="$servico_compose" '$1 == s')
+                if [ -n "$linha_build" ] && servico_build_desatualizado "$dir_compose" "$servico_compose" \
+                        "$(cut -f2 <<< "$linha_build")" "$(cut -f3 <<< "$linha_build")"; then
+                    registry_pendente="true"
+                fi
+            fi
+            ;;
+    esac
+
+    if [ "$registry_pendente" == "true" ]; then
         update_available="true"
         image_changed="true"
-        log_info "  ! Nova versao pendente para $container_name (Requer recriacao manual)"
-    elif [ $age_sec -lt 600 ]; then 
+        log_info "  ! Nova versao disponivel no registry para $container_name"
+    elif [ -n "$host_image_id" ] && [ "$container_image_id" != "$host_image_id" ]; then
+        update_available="true"
+        image_changed="true"
+        log_info "  ! Nova versao baixada para $container_name (Requer recriacao do container)"
+    elif [ $age_sec -lt 600 ]; then
         updated_now="true"
         image_changed="true"
         log_success "  ✓ NOVA VERSÃO APLICADA! Container recém-atualizado: $container_name"
@@ -275,10 +304,6 @@ coleta_containers() {
         log_success "Coleta de containers finalizada (Docker indisponivel)"
         return
     fi
-
-    local stats_file="/tmp/docker_stats.txt"
-    docker stats --no-stream --format '{{.Name}}|{{.MemUsage}}' > "$stats_file" 2>/dev/null
-    log_info "Registros de memoria coletados: $(wc -l < "$stats_file" 2>/dev/null || echo 0)"
 
     local containers_json=""
     local container_count=0
@@ -308,8 +333,6 @@ coleta_containers() {
         log_error "Falha ao filtrar containers por data de alteracao das imagens"
         CONTAINERS_LIST="[]"
     fi
-
-    rm -f "$stats_file"
 
     local alterados_count=$(echo "$CONTAINERS_LIST" | jq '. | length' 2>/dev/null || echo 0)
     log_info "Total de containers analisados: $container_count"
@@ -412,24 +435,200 @@ exibir_resumo() {
 }
 
 clean_disk() {
-    log_info "Limpando arquivos temporarios..."
-    sudo rm -rf /tmp/* /var/tmp/* 2>/dev/null
+    rm -f /tmp/payload.json
 
-    log_info "Limpando apt files..."
-    sudo apt autoremove -y >/dev/null 2>&1
-    sudo apt clean >/dev/null 2>&1
-    log_success "Apt limpo!"
+    # O prune varre todo o /var/lib/docker no SD; so vale a pena quando algum pull
+    # deixou imagens orfas (as substituidas pela nova versao).
+    if [ "$IMAGENS_ATUALIZADAS" -eq 0 ]; then
+        log_info "Nenhuma imagem atualizada, limpeza do docker dispensada"
+        return
+    fi
 
     log_info "Limpando docker..."
-    # Só imagens órfãs (as substituídas pelo pull). O "system prune -a" apagava as imagens em uso
-    # que não tinham container rodando, e o pull do dia seguinte baixava tudo de novo no cartão SD.
     docker image prune -f >/dev/null 2>&1
     log_success "Docker limpo!"
 }
 
+# Registries que sao espelhos do Docker Hub (mesmo digest). Consultar o Hub direto
+# evita o rate limit (HTTP 429) desses proxies.
+declare -A REGISTRY_ALIAS=( ["docker.io"]="registry-1.docker.io" ["docker.n8n.io"]="registry-1.docker.io" )
+
+MANIFEST_ACCEPT='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json'
+
+# Imprime o digest do manifest remoto de uma imagem (ex.: traefik:v3, ghcr.io/org/app:tag).
+# Usa HEAD, que nao conta no rate limit do Docker Hub. Retorna 1 se nao conseguir consultar.
+digest_remoto() {
+    local ref="${1%%@*}"
+    local registry repo tag="latest"
+    local first="${ref%%/*}"
+
+    if [[ "$ref" == */* && ( "$first" == *.* || "$first" == *:* || "$first" == "localhost" ) ]]; then
+        registry="$first"
+        repo="${ref#*/}"
+    else
+        registry="registry-1.docker.io"
+        repo="$ref"
+        [[ "$repo" != */* ]] && repo="library/$repo"
+    fi
+    registry="${REGISTRY_ALIAS[$registry]:-$registry}"
+
+    if [[ "${repo##*/}" == *:* ]]; then
+        tag="${repo##*:}"
+        repo="${repo%:*}"
+    fi
+
+    local url="https://$registry/v2/$repo/manifests/$tag"
+    local headers
+    headers=$(curl -sSI --max-time 20 -H "Accept: $MANIFEST_ACCEPT" "$url" 2>/dev/null) || return 1
+
+    if grep -qiE '^HTTP/[0-9.]+ 401' <<< "$headers"; then
+        local auth realm service token
+        auth=$(grep -i '^www-authenticate:' <<< "$headers" | tr -d '\r')
+        realm=$(grep -oE 'realm="[^"]+"' <<< "$auth" | cut -d'"' -f2)
+        service=$(grep -oE 'service="[^"]+"' <<< "$auth" | cut -d'"' -f2)
+        [ -z "$realm" ] && return 1
+        token=$(curl -sS --max-time 20 -G "$realm" \
+            --data-urlencode "service=$service" \
+            --data-urlencode "scope=repository:$repo:pull" 2>/dev/null | jq -r '.token // .access_token // empty')
+        [ -z "$token" ] && return 1
+        headers=$(curl -sSI --max-time 20 -H "Accept: $MANIFEST_ACCEPT" -H "Authorization: Bearer $token" "$url" 2>/dev/null) || return 1
+    fi
+
+    grep -qiE '^HTTP/[0-9.]+ 200' <<< "$headers" || return 1
+    grep -i '^docker-content-digest:' <<< "$headers" | awk '{print $2}' | tr -d '\r'
+}
+
+# Cache dos digests remotos da execucao (imagem -> digest ou ERRO), para que a
+# atualizacao e o relatorio nao consultem o mesmo registry duas vezes.
+declare -A CACHE_DIGEST
+DIGEST_REMOTO=""
+
+consulta_digest() {
+    local image="$1"
+    if [ -z "${CACHE_DIGEST[$image]+x}" ]; then
+        local digest
+        if digest=$(digest_remoto "$image") && [ -n "$digest" ]; then
+            CACHE_DIGEST[$image]="$digest"
+        else
+            CACHE_DIGEST[$image]="ERRO"
+        fi
+    fi
+    DIGEST_REMOTO="${CACHE_DIGEST[$image]}"
+}
+
+# Define STATUS_IMAGEM para uma imagem de registry:
+#   atualizada | nova | ausente | local (construida no host, sem registry) | erro
+STATUS_IMAGEM=""
+verifica_imagem() {
+    local image="$1"
+
+    if ! docker image inspect "$image" &> /dev/null; then
+        STATUS_IMAGEM="ausente"
+        return
+    fi
+
+    local local_digests
+    local_digests=$(docker image inspect "$image" --format '{{range .RepoDigests}}{{println .}}{{end}}' 2>/dev/null | sed 's/.*@//')
+    if [ -z "$local_digests" ]; then
+        STATUS_IMAGEM="local"
+        return
+    fi
+
+    consulta_digest "$image"
+    if [ "$DIGEST_REMOTO" == "ERRO" ]; then
+        STATUS_IMAGEM="erro"
+    elif grep -qxF "$DIGEST_REMOTO" <<< "$local_digests"; then
+        STATUS_IMAGEM="atualizada"
+    else
+        STATUS_IMAGEM="nova"
+    fi
+}
+
+# Lista os servicos com build de um diretorio compose, um por linha:
+# servico <TAB> imagem gerada <TAB> caminho do Dockerfile
+servicos_build() {
+    (cd "$1" && docker compose config --format json 2>/dev/null) | jq -r '
+        .name as $projeto
+        | .services | to_entries[] | select(.value.build)
+        | (.value.build.dockerfile // "Dockerfile") as $df
+        | [ .key,
+            (.value.image // ($projeto + "-" + .key)),
+            (if ($df | startswith("/")) then $df else (.value.build.context + "/" + $df) end)
+          ] | @tsv' 2>/dev/null
+}
+
+# Imagens base (FROM) de um Dockerfile, ignorando estagios internos (AS),
+# scratch e referencias com variaveis.
+imagens_base() {
+    [ -f "$1" ] || return
+    awk '
+        toupper($1) == "FROM" {
+            i = 2
+            while ($i ~ /^--/) i++
+            img = $i
+            if (img != "scratch" && img !~ /\$/ && !(tolower(img) in estagios)) print img
+            if (toupper($(i + 1)) == "AS") estagios[tolower($(i + 2))] = 1
+        }' "$1" | sort -u
+}
+
+# O BuildKit nao deixa a imagem base no host, entao nao ha digest local para comparar.
+# Guardamos o digest da base visto quando a imagem construida foi gerada:
+#   diretorio|servico|base <TAB> digest da base <TAB> id da imagem construida
+# Se a imagem construida mudar (rebuild, pelo script ou manual), o digest atual e aceito.
+BASE_STATE_FILE="$SCRIPT_DIR/.base-digests"
+
+# Define STATUS_IMAGEM (atualizada | nova | erro) para a base de uma imagem construida.
+verifica_base() {
+    local chave="${1%/}|$2|$3" base="$3" image_id="$4"
+
+    consulta_digest "$base"
+    if [ "$DIGEST_REMOTO" == "ERRO" ]; then
+        STATUS_IMAGEM="erro"
+        return
+    fi
+
+    local registro digest_salvo id_salvo
+    registro=$(awk -F'\t' -v k="$chave" '$1 == k {print $2 "\t" $3}' "$BASE_STATE_FILE" 2>/dev/null)
+    digest_salvo="${registro%%$'\t'*}"
+    id_salvo="${registro#*$'\t'}"
+
+    if [ -n "$registro" ] && [ "$digest_salvo" != "$DIGEST_REMOTO" ] && [ "$id_salvo" == "$image_id" ]; then
+        STATUS_IMAGEM="nova"
+        return
+    fi
+
+    if [ "$registro" != "$DIGEST_REMOTO"$'\t'"$image_id" ]; then
+        { grep -vF "$chave"$'\t' "$BASE_STATE_FILE" 2>/dev/null
+          printf '%s\t%s\t%s\n' "$chave" "$DIGEST_REMOTO" "$image_id"
+        } > "$BASE_STATE_FILE.tmp" && mv "$BASE_STATE_FILE.tmp" "$BASE_STATE_FILE"
+    fi
+    STATUS_IMAGEM="atualizada"
+}
+
+# Verifica as bases de um servico construido. Retorna 0 se alguma base tem nova versao.
+servico_build_desatualizado() {
+    local dir="$1" servico="$2" imagem="$3" dockerfile="$4"
+    local image_id base desatualizado=1
+    image_id=$(docker image inspect "$imagem" --format '{{.Id}}' 2>/dev/null)
+
+    while IFS= read -r base; do
+        [ -z "$base" ] && continue
+        verifica_base "$dir" "$servico" "$base" "$image_id"
+        case "$STATUS_IMAGEM" in
+            nova) log_info "    $imagem: nova versao da base $base"; desatualizado=0 ;;
+            erro) log_error "    $imagem: falha ao consultar a base $base" ;;
+            *)    log_info "    $imagem: base $base atualizada" ;;
+        esac
+    done <<< "$(imagens_base "$dockerfile")"
+
+    return $desatualizado
+}
+
+IMAGENS_ATUALIZADAS=0
+
 pull_all_images() {
-    log_info "Puxando todas as imagens..."
-    
+    log_info "Verificando novas imagens nos registries..."
+
     if [ -z "$HOME_GIT_DIR" ]; then
         log_error "Variavel HOME_GIT_DIR nao esta definida."
         return
@@ -463,8 +662,57 @@ pull_all_images() {
             continue
         fi
 
-        log_info "Atualizando containers em: $dir_name"
-        if (cd "$dir" && docker compose pull -q && docker compose up -d); then
+        log_info "Verificando imagens em: $dir_name"
+        local stack_images
+        stack_images=$(cd "$dir" && docker compose config --images 2>/dev/null)
+        if [ -z "$stack_images" ]; then
+            log_info "  Nenhuma imagem encontrada (sem compose valido)"
+            continue
+        fi
+
+        local builds
+        builds=$(servicos_build "$dir")
+        local imagens_build
+        imagens_build=$(cut -f2 <<< "$builds")
+
+        local precisa_pull=false
+        local precisa_build=false
+        local image
+        while IFS= read -r image; do
+            [ -z "$image" ] && continue
+            grep -qxF "$image" <<< "$imagens_build" && continue
+
+            verifica_imagem "$image"
+            case "$STATUS_IMAGEM" in
+                atualizada) log_info "    $image: atualizada" ;;
+                local)      log_info "    $image: imagem local, sem registry para consultar" ;;
+                ausente)    log_info "    $image: ausente localmente"; precisa_pull=true ;;
+                nova)       log_info "    $image: nova versao disponivel (${DIGEST_REMOTO:0:19}...)"; precisa_pull=true ;;
+                erro)       log_error "    $image: falha ao consultar o registry, fazendo pull por precaucao"; precisa_pull=true ;;
+            esac
+        done <<< "$stack_images"
+
+        local servico imagem dockerfile
+        while IFS=$'\t' read -r servico imagem dockerfile; do
+            [ -z "$servico" ] && continue
+            if servico_build_desatualizado "$dir" "$servico" "$imagem" "$dockerfile"; then
+                precisa_build=true
+            fi
+        done <<< "$builds"
+
+        if [ "$precisa_pull" = false ] && [ "$precisa_build" = false ]; then
+            log_success "  Sem atualizacoes em: $dir_name"
+            continue
+        fi
+
+        local cmd_pull="true" cmd_build="true"
+        [ "$precisa_pull" = true ] && cmd_pull="docker compose pull -q --ignore-buildable"
+        # --pull faz o BuildKit buscar a versao nova da base; so roda quando a base mudou
+        [ "$precisa_build" = true ] && cmd_build="docker compose build --pull -q"
+
+        log_info "Atualizando containers em: $dir_name (pull: $precisa_pull, build: $precisa_build)"
+        IMAGENS_ATUALIZADAS=$((IMAGENS_ATUALIZADAS + 1))
+        if (cd "$dir" && $cmd_pull && $cmd_build && docker compose up -d); then
             if [[ "$dir_name" == "n8n" ]]; then
                 log_info "Aguardando n8n ficar saudável..."
                 local attempts=0
