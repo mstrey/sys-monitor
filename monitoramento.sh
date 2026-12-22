@@ -61,6 +61,13 @@ HD_USAGE=0
 SD_STATUS=""                                              
 SD_MSG=""                                                 
 SD_USAGE=0                                                
+SSD_DEVICE="${SSD_DEVICE:-}"
+SSD_STATUS=""
+SSD_MSG=""
+SSD_TEMP=0
+SSD_HORAS=0
+SSD_REALOCADOS=0
+SSD_FALHAS=0
 RAM_TOTAL=0                                                 
 RAM_USADA=0                                                 
 RAM_PCT=0                                                   
@@ -133,6 +140,61 @@ coleta_sd() {
     SD_STATUS="OK"
     SD_MSG="Operacao normal."
     log_success "SD Card operando normalmente"
+}
+
+# Le a saude SMART do SSD definido em SSD_DEVICE (.env). Sem SSD_DEVICE, nao faz nada.
+coleta_ssd() {
+    if [ -z "$SSD_DEVICE" ]; then
+        log_info "SSD_DEVICE nao definido, coleta do SSD dispensada"
+        return
+    fi
+    log_info "Iniciando coleta da saude do SSD..."
+
+    # -d sat: o adaptador USB RTL9210B e confundido com NVMe na deteccao automatica
+    local smart
+    smart=$(timeout 30 smartctl -d sat -j -H -A -l selftest "$SSD_DEVICE" 2>/dev/null)
+    if ! jq -e '.smart_status | has("passed")' <<< "$smart" >/dev/null 2>&1; then
+        SSD_STATUS="WARNING"
+        SSD_MSG="Nao foi possivel ler o SMART do SSD."
+        log_error "$SSD_MSG"
+        return
+    fi
+
+    # realocados = attr 5; falhas = gravacao (181) + apagamento (182) + erros nao corrigidos (187)
+    local passou teste_falhou
+    read -r passou SSD_TEMP SSD_HORAS SSD_REALOCADOS SSD_FALHAS teste_falhou < <(jq -r '
+        def bruto($id): ([.ata_smart_attributes.table[]? | select(.id == $id) | .raw.value] | first) // 0;
+        [ .smart_status.passed,
+          (.temperature.current // 0),
+          (.power_on_time.hours // 0),
+          bruto(5),
+          (bruto(181) + bruto(182) + bruto(187)),
+          (.ata_smart_self_test_log.standard.table[0].status.passed == false)
+        ] | map(tostring) | join(" ")' <<< "$smart")
+
+    if [ "$passou" != "true" ]; then
+        SSD_STATUS="CRITICAL"
+        SSD_MSG="SMART reprovado: o SSD pode falhar em breve. Faca backup."
+        log_error "$SSD_MSG"
+        return
+    fi
+
+    local alertas=()
+    [ "$teste_falhou" == "true" ] && alertas+=("ultimo autoteste falhou")
+    [ "$SSD_REALOCADOS" -gt 0 ] && alertas+=("$SSD_REALOCADOS setores realocados")
+    [ "$SSD_FALHAS" -gt 0 ] && alertas+=("$SSD_FALHAS erros de gravacao ou leitura")
+    [ "$SSD_TEMP" -ge 70 ] && alertas+=("temperatura alta")
+    if [ ${#alertas[@]} -gt 0 ]; then
+        SSD_STATUS="WARNING"
+        SSD_MSG=$(printf '%s; ' "${alertas[@]}")
+        SSD_MSG="Atencao: ${SSD_MSG%; }."
+        log_error "$SSD_MSG"
+        return
+    fi
+
+    SSD_STATUS="OK"
+    SSD_MSG="SMART aprovado, sem erros."
+    log_success "SSD saudavel (${SSD_TEMP}C, ${SSD_HORAS}h de uso)"
 }
 
 coleta_memoria() {
@@ -346,12 +408,12 @@ avalia_status_global() {
     GLOBAL_STATUS="OK"
     local TEMP_ALTA=$(awk "BEGIN {if ($CPU_TEMP > 75.0) print 1; else print 0}")
 
-    if [ "$HD_STATUS" == "CRITICAL" ] || [ "$SD_STATUS" == "CRITICAL" ] || [ "$RAM_PCT" -gt 95 ]; then
+    if [ "$HD_STATUS" == "CRITICAL" ] || [ "$SD_STATUS" == "CRITICAL" ] || [ "$SSD_STATUS" == "CRITICAL" ] || [ "$RAM_PCT" -gt 95 ]; then
         GLOBAL_STATUS="CRITICAL"
-        log_error "Status global: CRITICAL (SD, HD ou memoria em estado critico)"
-    elif [ "$HD_STATUS" == "WARNING" ] || [ "$SD_STATUS" == "WARNING" ] || [ "$RAM_PCT" -gt 85 ] || [ "$TEMP_ALTA" -eq 1 ]; then
+        log_error "Status global: CRITICAL (SD, SSD, HD ou memoria em estado critico)"
+    elif [ "$HD_STATUS" == "WARNING" ] || [ "$SD_STATUS" == "WARNING" ] || [ "$SSD_STATUS" == "WARNING" ] || [ "$RAM_PCT" -gt 85 ] || [ "$TEMP_ALTA" -eq 1 ]; then
         GLOBAL_STATUS="WARNING"
-        log_error "Status global: WARNING (Alerta em SD, HD, memoria ou temperatura)"
+        log_error "Status global: WARNING (Alerta em SD, SSD, HD, memoria ou temperatura)"
     else
         GLOBAL_STATUS="OK"
         log_success "Status global: OK (Sistema saudavel)"
@@ -374,6 +436,12 @@ gerar_payload_json() {
       --arg sd_msg "$SD_MSG" \
       --arg sd_uso "$SD_USAGE" \
       --arg sd_uso_abs "$SD_USAGE_ABS" \
+      --arg ssd_status "$SSD_STATUS" \
+      --arg ssd_msg "$SSD_MSG" \
+      --arg ssd_temp "$SSD_TEMP" \
+      --arg ssd_horas "$SSD_HORAS" \
+      --arg ssd_realocados "$SSD_REALOCADOS" \
+      --arg ssd_falhas "$SSD_FALHAS" \
       --arg r_pct "$RAM_PCT" \
       --arg r_uso "$RAM_USADA" \
       --arg c_load "$CPU_LOAD" \
@@ -386,6 +454,7 @@ gerar_payload_json() {
          sistema: { uptime: $sys_up },
          sd_card: { status: $sd_status, mensagem: $sd_msg, uso_pct: $sd_uso, uso_abs: $sd_uso_abs },
          disco: { status: $hd_status, mensagem: $hd_msg, uso_pct: $hd_uso, uso_abs: $hd_uso_abs },
+         ssd: (if $ssd_status == "" then null else { status: $ssd_status, mensagem: $ssd_msg, temperatura_c: $ssd_temp, horas_uso: $ssd_horas, setores_realocados: $ssd_realocados, erros: $ssd_falhas } end),
          memoria: { uso_pct: $r_pct, uso_abs: $r_uso },
          cpu: { load_1m: $c_load, temperatura_c: $c_temp },
          containers: $containers
@@ -421,6 +490,7 @@ exibir_resumo() {
     log_section "RESUMO DA EXECUCAO"
     echo "Status Global: $GLOBAL_STATUS"
     echo "SD: $SD_STATUS (${SD_USAGE}%) - $SD_MSG"
+    [ -n "$SSD_STATUS" ] && echo "SSD: $SSD_STATUS - $SSD_MSG"
     echo "HD: $HD_STATUS (${HD_USAGE}%) - $HD_MSG"
     echo "Memoria: ${RAM_PCT}% (${RAM_USADA}MB/${RAM_TOTAL}MB)"
     echo "CPU: Load ${CPU_LOAD}, Temperatura ${CPU_TEMP}°C"
@@ -742,6 +812,7 @@ main() {
     pull_all_images
     coleta_hd
     coleta_sd
+    coleta_ssd
     coleta_memoria
     coleta_cpu
     coleta_uptime

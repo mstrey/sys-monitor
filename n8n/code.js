@@ -105,6 +105,28 @@ function getStyleCardSD(data) {
   return `background-color: #f8f9fa; padding: 15px; border-radius: 6px; border-left: 4px solid ${color}; margin-bottom: 24px;`;
 }
 
+function getStyleCardSSD(data) {
+  let color = "#27ae60";
+  if (data.ssd?.status === 'WARNING') color = "#ff9800";
+  if (data.ssd?.status === 'CRITICAL') color = "#e74c3c";
+  return `background-color: #f8f9fa; padding: 15px; border-radius: 6px; border-left: 4px solid ${color}; margin-bottom: 24px;`;
+}
+
+function getCardSSD(data, style_h3, style_row) {
+    if (!data.ssd) return '';
+
+    return `
+      <div aria-label="Saúde do SSD" style="${getStyleCardSSD(data)}">
+        <h3 style="${style_h3}"><span role="img" aria-label="Saúde">🩺</span> SAÚDE DO SSD</h3>
+        <div style="${style_row}"><strong>Status:</strong> <span>${escapeHtml(data.ssd.status)}</span></div>
+        <div style="${style_row}"><strong>Detalhe:</strong> <span>${escapeHtml(data.ssd.mensagem)}</span></div>
+        <div style="${style_row}"><strong>Temperatura:</strong> <span>${escapeHtml(data.ssd.temperatura_c)} °C</span></div>
+        <div style="${style_row}"><strong>Horas de uso:</strong> <span>${escapeHtml(data.ssd.horas_uso)}</span></div>
+        <div style="${style_row}"><strong>Setores realocados:</strong> <span>${escapeHtml(data.ssd.setores_realocados)}</span></div>
+        <div style="${style_row}"><strong>Erros:</strong> <span>${escapeHtml(data.ssd.erros)}</span></div>
+      </div>`;
+}
+
 function getStyleCardHD(data) {
   let color = "#27ae60";
   if (data.disco?.status === 'WARNING') color = "#ff9800";
@@ -154,6 +176,8 @@ function getBody(data) {
         <div style="${style_row}"><strong>Detalhe:</strong> <span>${escapeHtml(data.sd_card?.mensagem)}</span></div>
         <div style="${style_row}"><strong>Uso do HD:</strong> <span>${escapeHtml(data.sd_card?.uso_pct)}% (${escapeHtml(data.sd_card?.uso_abs)})</span></div>
       </div>
+      
+      ${getCardSSD(data, style_h3, style_row)}
       
       <div aria-label="Informações do HD Externo" style="${getStyleCardHD(data)}">
         <h3 style="${style_h3}"><span role="img" aria-label="Disco Rígido">💽</span> HD EXTERNO</h3>
