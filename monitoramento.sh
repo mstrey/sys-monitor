@@ -372,7 +372,7 @@ coleta_containers() {
 
     while IFS= read -r container_name; do
         processa_container "$container_name"
-    done <<< "$(docker ps --format '{{.Names}}')"
+    done <<< "$(docker ps --format '{{.Names}}'; [ "$AUTOHEAL_PAUSADO" = true ] && echo "$AUTOHEAL_CONTAINER")"
 
     if [ -n "$containers_json" ]; then
         CONTAINERS_LIST="[${containers_json%,}]"
@@ -706,6 +706,8 @@ servico_build_desatualizado() {
 }
 
 IMAGENS_ATUALIZADAS=0
+AUTOHEAL_CONTAINER="autoheal"
+AUTOHEAL_PAUSADO=false
 
 # Verifica as imagens de uma stack e recria os containers se houver versao nova.
 # Uso: atualiza_stack <diretorio> <nome no log> [arquivo compose fora do padrao]
@@ -770,6 +772,8 @@ atualiza_stack() {
     log_info "Atualizando containers em: $dir_name (pull: $precisa_pull, build: $precisa_build)"
     IMAGENS_ATUALIZADAS=$((IMAGENS_ATUALIZADAS + 1))
     if (cd "$dir" && $cmd_pull && $cmd_build && docker compose up -d); then
+        # O up da stack do autoheal o religa; para de novo ate o fim da execucao
+        pausa_autoheal
         if [[ "$dir_name" == "n8n" ]]; then
             log_info "Aguardando n8n ficar saudável..."
             local attempts=0
@@ -786,6 +790,37 @@ atualiza_stack() {
         return
     fi
     log_error "Falha ao atualizar o diretorio $dir_name"
+}
+
+# O autoheal reinicia containers cujo healthcheck estoura o timeout durante o pico de
+# I/O das atualizacoes, o que piora a carga e pode entrar em loop. Usa stop em vez
+# de pause porque o "docker compose up -d" da stack dele falharia com o container pausado.
+pausa_autoheal() {
+    [ "$(docker inspect --format='{{.State.Running}}' "$AUTOHEAL_CONTAINER" 2>/dev/null)" = "true" ] || return 0
+
+    # Marca antes do stop para que uma interrupcao no meio dele tambem religue o container
+    AUTOHEAL_PAUSADO=true
+    if docker stop "$AUTOHEAL_CONTAINER" >/dev/null 2>&1; then
+        log_info "Autoheal pausado durante a execucao"
+    else
+        log_error "Falha ao pausar o autoheal"
+    fi
+}
+
+# Chamada pelo trap de EXIT: so religa se foi este script que parou
+retoma_autoheal() {
+    [ "$AUTOHEAL_PAUSADO" = true ] || return 0
+
+    local tentativa
+    for tentativa in 1 2 3; do
+        if docker start "$AUTOHEAL_CONTAINER" >/dev/null 2>&1; then
+            AUTOHEAL_PAUSADO=false
+            log_success "Autoheal retomado"
+            return 0
+        fi
+        sleep 5
+    done
+    log_error "Falha ao retomar o autoheal; execute: docker start $AUTOHEAL_CONTAINER"
 }
 
 pull_all_images() {
@@ -877,6 +912,12 @@ main() {
     log_section "INICIANDO MONITORAMENTO DO SISTEMA"
     log_info "Data/Hora: $(date '+%Y-%m-%d %H:%M:%S')"
     log_info "Hostname: $(hostname)"
+
+    trap retoma_autoheal EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    pausa_autoheal
 
     pull_all_images
     atualiza_n8n
