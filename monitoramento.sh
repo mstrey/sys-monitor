@@ -52,7 +52,6 @@ fi
 
 source .env
 
-WEBHOOK_URL="${WEBHOOK_URL}"
 MOUNT_POINT="${MOUNT_POINT}"
                                                            
 HD_STATUS=""                                              
@@ -467,22 +466,15 @@ gerar_payload_json() {
     fi
 }
 
-enviar_para_n8n() {
-    log_info "Enviando dados para o n8n..."
-    
-    local CLEAN_URL=$(echo "$WEBHOOK_URL" | tr -d '\r' | xargs)
-    log_info "URL Sanitizada: $CLEAN_URL"
+enviar_email() {
+    log_info "Enviando relatorio por e-mail..."
 
-    local HTTP_STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
-        -H "Content-Type: application/json" \
-        --data-binary "@/tmp/payload.json" \
-        "$CLEAN_URL")
-
-    if [ "$HTTP_STATUS" -eq 200 ]; then
-        log_success "Dados enviados com sucesso (HTTP $HTTP_STATUS)"
+    local saida
+    if saida=$("$SCRIPT_DIR/enviar_email.py" /tmp/payload.json 2>&1); then
+        log_success "$saida"
         return 0
     fi
-    log_error "Falha no envio. Codigo HTTP: $HTTP_STATUS"
+    log_error "$saida"
     return 1
 }
 
@@ -853,7 +845,7 @@ main() {
     TEMPO_EXECUCAO=$(( SECONDS - start_time ))
 
     gerar_payload_json
-    enviar_para_n8n
+    enviar_email
     exibir_resumo
 
     log_section "MONITORAMENTO CONCLUIDO"
