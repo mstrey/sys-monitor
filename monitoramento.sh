@@ -803,6 +803,36 @@ pull_all_images() {
     log_success "Processo de pull de imagens concluido."
 }
 
+# O n8n fica fora do pull_all_images (EXCLUDED_DIRS): ele e o task runner precisam
+# estar sempre na mesma versao, o que e garantido pelo atualizar.sh do proprio repo.
+atualiza_n8n() {
+    local dir="$HOME_GIT_DIR/n8n"
+    local script="$dir/atualizar.sh"
+
+    if [ ! -x "$script" ]; then
+        log_info "Atualizacao do n8n dispensada ($script nao encontrado)"
+        return
+    fi
+
+    log_info "Verificando atualizacao do n8n..."
+
+    # No cron roda como root: executa como o dono do repo para nao trocar o dono
+    # do .env e dos backups
+    local cmd=("$script")
+    local dono
+    dono=$(stat -c %U "$dir")
+    if [ "$(id -u)" -eq 0 ] && [ "$dono" != "root" ]; then
+        cmd=(runuser -u "$dono" -- env HOME="$(getent passwd "$dono" | cut -d: -f6)" "$script")
+    fi
+
+    "${cmd[@]}" 2>&1 | while IFS= read -r linha; do log_info "  $linha"; done
+    if [ "${PIPESTATUS[0]}" -eq 0 ]; then
+        log_success "Verificacao do n8n concluida"
+    else
+        log_error "Falha ao atualizar o n8n"
+    fi
+}
+
 main() {
     local start_time=$SECONDS
     log_section "INICIANDO MONITORAMENTO DO SISTEMA"
@@ -810,6 +840,7 @@ main() {
     log_info "Hostname: $(hostname)"
 
     pull_all_images
+    atualiza_n8n
     coleta_hd
     coleta_sd
     coleta_ssd
