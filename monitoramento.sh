@@ -707,6 +707,87 @@ servico_build_desatualizado() {
 
 IMAGENS_ATUALIZADAS=0
 
+# Verifica as imagens de uma stack e recria os containers se houver versao nova.
+# Uso: atualiza_stack <diretorio> <nome no log> [arquivo compose fora do padrao]
+atualiza_stack() {
+    local dir="$1" dir_name="$2"
+    if [ -n "${3:-}" ]; then
+        local -x COMPOSE_FILE="$3"
+        # O "name:" do arquivo prevalece sobre o COMPOSE_PROJECT_NAME do .env da stack
+        local projeto
+        projeto=$(sed -n 's/^name:[[:space:]]*//p' "$dir/$3" | tr -d "\"'\r" | awk '{print $1; exit}')
+        [ -n "$projeto" ] && local -x COMPOSE_PROJECT_NAME="$projeto"
+    fi
+
+    log_info "Verificando imagens em: $dir_name"
+    local stack_images
+    stack_images=$(cd "$dir" && docker compose config --images 2>/dev/null)
+    if [ -z "$stack_images" ]; then
+        log_info "  Nenhuma imagem encontrada (sem compose valido)"
+        return
+    fi
+
+    local builds
+    builds=$(servicos_build "$dir")
+    local imagens_build
+    imagens_build=$(cut -f2 <<< "$builds")
+
+    local precisa_pull=false
+    local precisa_build=false
+    local image
+    while IFS= read -r image; do
+        [ -z "$image" ] && continue
+        grep -qxF "$image" <<< "$imagens_build" && continue
+
+        verifica_imagem "$image"
+        case "$STATUS_IMAGEM" in
+            atualizada) log_info "    $image: atualizada" ;;
+            local)      log_info "    $image: imagem local, sem registry para consultar" ;;
+            ausente)    log_info "    $image: ausente localmente"; precisa_pull=true ;;
+            nova)       log_info "    $image: nova versao disponivel (${DIGEST_REMOTO:0:19}...)"; precisa_pull=true ;;
+            erro)       log_error "    $image: falha ao consultar o registry, fazendo pull por precaucao"; precisa_pull=true ;;
+        esac
+    done <<< "$stack_images"
+
+    local servico imagem dockerfile
+    while IFS=$'\t' read -r servico imagem dockerfile; do
+        [ -z "$servico" ] && continue
+        if servico_build_desatualizado "$dir" "$servico" "$imagem" "$dockerfile"; then
+            precisa_build=true
+        fi
+    done <<< "$builds"
+
+    if [ "$precisa_pull" = false ] && [ "$precisa_build" = false ]; then
+        log_success "  Sem atualizacoes em: $dir_name"
+        return
+    fi
+
+    local cmd_pull="true" cmd_build="true"
+    [ "$precisa_pull" = true ] && cmd_pull="docker compose pull -q --ignore-buildable"
+    # --pull faz o BuildKit buscar a versao nova da base; so roda quando a base mudou
+    [ "$precisa_build" = true ] && cmd_build="docker compose build --pull -q"
+
+    log_info "Atualizando containers em: $dir_name (pull: $precisa_pull, build: $precisa_build)"
+    IMAGENS_ATUALIZADAS=$((IMAGENS_ATUALIZADAS + 1))
+    if (cd "$dir" && $cmd_pull && $cmd_build && docker compose up -d); then
+        if [[ "$dir_name" == "n8n" ]]; then
+            log_info "Aguardando n8n ficar saudável..."
+            local attempts=0
+            while [ "$(docker inspect --format='{{.State.Health.Status}}' n8n 2>/dev/null)" != "healthy" ]; do
+                sleep 5
+                attempts=$((attempts + 1))
+                if [ $attempts -gt 30 ]; then
+                    log_error "Timeout aguardando healthcheck do n8n."
+                    break
+                fi
+            done
+            log_success "n8n está online!"
+        fi
+        return
+    fi
+    log_error "Falha ao atualizar o diretorio $dir_name"
+}
+
 pull_all_images() {
     log_info "Verificando novas imagens nos registries..."
 
@@ -743,73 +824,20 @@ pull_all_images() {
             continue
         fi
 
-        log_info "Verificando imagens em: $dir_name"
-        local stack_images
-        stack_images=$(cd "$dir" && docker compose config --images 2>/dev/null)
-        if [ -z "$stack_images" ]; then
-            log_info "  Nenhuma imagem encontrada (sem compose valido)"
+        atualiza_stack "$dir" "$dir_name"
+    done
+
+    # Arquivos compose adicionais, verificados mesmo em diretorios excluidos
+    local extras extra
+    IFS=',' read -r -a extras <<< "${EXTRA_COMPOSE_FILES:-}"
+    for extra in "${extras[@]}"; do
+        extra=$(xargs <<< "$extra")
+        [ -z "$extra" ] && continue
+        if [ ! -f "$HOME_GIT_DIR/$extra" ]; then
+            log_error "Arquivo compose adicional nao encontrado: $extra"
             continue
         fi
-
-        local builds
-        builds=$(servicos_build "$dir")
-        local imagens_build
-        imagens_build=$(cut -f2 <<< "$builds")
-
-        local precisa_pull=false
-        local precisa_build=false
-        local image
-        while IFS= read -r image; do
-            [ -z "$image" ] && continue
-            grep -qxF "$image" <<< "$imagens_build" && continue
-
-            verifica_imagem "$image"
-            case "$STATUS_IMAGEM" in
-                atualizada) log_info "    $image: atualizada" ;;
-                local)      log_info "    $image: imagem local, sem registry para consultar" ;;
-                ausente)    log_info "    $image: ausente localmente"; precisa_pull=true ;;
-                nova)       log_info "    $image: nova versao disponivel (${DIGEST_REMOTO:0:19}...)"; precisa_pull=true ;;
-                erro)       log_error "    $image: falha ao consultar o registry, fazendo pull por precaucao"; precisa_pull=true ;;
-            esac
-        done <<< "$stack_images"
-
-        local servico imagem dockerfile
-        while IFS=$'\t' read -r servico imagem dockerfile; do
-            [ -z "$servico" ] && continue
-            if servico_build_desatualizado "$dir" "$servico" "$imagem" "$dockerfile"; then
-                precisa_build=true
-            fi
-        done <<< "$builds"
-
-        if [ "$precisa_pull" = false ] && [ "$precisa_build" = false ]; then
-            log_success "  Sem atualizacoes em: $dir_name"
-            continue
-        fi
-
-        local cmd_pull="true" cmd_build="true"
-        [ "$precisa_pull" = true ] && cmd_pull="docker compose pull -q --ignore-buildable"
-        # --pull faz o BuildKit buscar a versao nova da base; so roda quando a base mudou
-        [ "$precisa_build" = true ] && cmd_build="docker compose build --pull -q"
-
-        log_info "Atualizando containers em: $dir_name (pull: $precisa_pull, build: $precisa_build)"
-        IMAGENS_ATUALIZADAS=$((IMAGENS_ATUALIZADAS + 1))
-        if (cd "$dir" && $cmd_pull && $cmd_build && docker compose up -d); then
-            if [[ "$dir_name" == "n8n" ]]; then
-                log_info "Aguardando n8n ficar saudável..."
-                local attempts=0
-                while [ "$(docker inspect --format='{{.State.Health.Status}}' n8n 2>/dev/null)" != "healthy" ]; do
-                    sleep 5
-                    attempts=$((attempts + 1))
-                    if [ $attempts -gt 30 ]; then
-                        log_error "Timeout aguardando healthcheck do n8n."
-                        break
-                    fi
-                done
-                log_success "n8n está online!"
-            fi
-            continue
-        fi
-        log_error "Falha ao atualizar o diretorio $dir_name"
+        atualiza_stack "$(dirname "$HOME_GIT_DIR/$extra")" "$extra" "$(basename "$extra")"
     done
     log_success "Processo de pull de imagens concluido."
 }
