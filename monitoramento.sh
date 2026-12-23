@@ -517,6 +517,28 @@ declare -A REGISTRY_ALIAS=( ["docker.io"]="registry-1.docker.io" ["docker.n8n.io
 
 MANIFEST_ACCEPT='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.docker.distribution.manifest.v2+json,application/vnd.oci.image.manifest.v1+json'
 
+# Pede um token de leitura ao servico de autenticacao do registry. Usa a credencial
+# do "docker login" do usuario atual (root no cron), necessaria para imagens privadas;
+# sem ela, ou se for recusada, tenta como anonimo.
+token_registry() {
+    local registry="$1" realm="$2" service="$3" repo="$4"
+    local args=(-sS --max-time 20 -G "$realm" --data-urlencode "service=$service"
+        --data-urlencode "scope=repository:$repo:pull")
+    local cred token=""
+
+    cred=$(jq -r --arg r "$registry" '.auths[$r].auth // empty' \
+        "${DOCKER_CONFIG:-$HOME/.docker}/config.json" 2>/dev/null)
+    if [ -n "$cred" ] && [[ "$realm" == https://* ]]; then
+        # Cabecalho via stdin para a credencial nao aparecer na lista de processos
+        token=$(curl "${args[@]}" -H @- <<< "Authorization: Basic $cred" 2>/dev/null \
+            | jq -r '.token // .access_token // empty' 2>/dev/null)
+    fi
+    if [ -z "$token" ]; then
+        token=$(curl "${args[@]}" 2>/dev/null | jq -r '.token // .access_token // empty' 2>/dev/null)
+    fi
+    [ -n "$token" ] && echo "$token"
+}
+
 # Imprime o digest do manifest remoto de uma imagem (ex.: traefik:v3, ghcr.io/org/app:tag).
 # Usa HEAD, que nao conta no rate limit do Docker Hub. Retorna 1 se nao conseguir consultar.
 digest_remoto() {
@@ -549,10 +571,7 @@ digest_remoto() {
         realm=$(grep -oE 'realm="[^"]+"' <<< "$auth" | cut -d'"' -f2)
         service=$(grep -oE 'service="[^"]+"' <<< "$auth" | cut -d'"' -f2)
         [ -z "$realm" ] && return 1
-        token=$(curl -sS --max-time 20 -G "$realm" \
-            --data-urlencode "service=$service" \
-            --data-urlencode "scope=repository:$repo:pull" 2>/dev/null | jq -r '.token // .access_token // empty')
-        [ -z "$token" ] && return 1
+        token=$(token_registry "$registry" "$realm" "$service" "$repo") || return 1
         headers=$(curl -sSI --max-time 20 -H "Accept: $MANIFEST_ACCEPT" -H "Authorization: Bearer $token" "$url" 2>/dev/null) || return 1
     fi
 
